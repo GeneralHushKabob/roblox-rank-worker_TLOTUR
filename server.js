@@ -6,11 +6,10 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 const ROBLOX_API_KEY = process.env.ROBLOX_API_KEY;
-const GROUP_ID = process.env.GROUP_ID;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
 const WORKER_SHARED_SECRET = process.env.WORKER_SHARED_SECRET;
 
-if (!ROBLOX_API_KEY || !GROUP_ID || !WORKER_SHARED_SECRET) {
+if (!ROBLOX_API_KEY || !WORKER_SHARED_SECRET) {
   throw new Error("Missing required environment variables.");
 }
 
@@ -27,9 +26,9 @@ function authOk(req) {
   return req.headers["x-worker-secret"] === WORKER_SHARED_SECRET;
 }
 
-async function listMembershipsForUser(userId) {
+async function listMembershipsForUser(groupId, userId) {
   const url =
-    `https://apis.roblox.com/cloud/v2/groups/${GROUP_ID}/memberships` +
+    `https://apis.roblox.com/cloud/v2/groups/${groupId}/memberships` +
     `?maxPageSize=10&filter=${encodeURIComponent(`user == 'users/${userId}'`)}`;
 
   const res = await axios.get(url, {
@@ -44,7 +43,7 @@ async function listMembershipsForUser(userId) {
     res.data.groupMemberships || res.data.memberships || res.data.results || [];
 
   if (!items.length) {
-    throw new Error(`No membership found for user ${userId}`);
+    throw new Error(`No membership found for user ${userId} in group ${groupId}`);
   }
 
   return items[0];
@@ -57,14 +56,14 @@ function parseMembershipId(membership) {
   return match[1];
 }
 
-async function updateMembershipRole(userId, targetRoleId) {
-  const membership = await listMembershipsForUser(userId);
+async function updateMembershipRole(groupId, userId, targetRoleId) {
+  const membership = await listMembershipsForUser(groupId, userId);
   const membershipId = parseMembershipId(membership);
 
-  const url = `https://apis.roblox.com/cloud/v2/groups/${GROUP_ID}/memberships/${membershipId}`;
+  const url = `https://apis.roblox.com/cloud/v2/groups/${groupId}/memberships/${membershipId}`;
 
   const body = {
-    role: `groups/${GROUP_ID}/roles/${targetRoleId}`,
+    role: `groups/${groupId}/roles/${targetRoleId}`,
   };
 
   await axios.patch(url, body, {
@@ -85,9 +84,9 @@ app.post("/rank-action", async (req, res) => {
     return res.status(401).json({ ok: false, error: "Unauthorized" });
   }
 
-  const { userId, username, action, targetRoleId } = req.body || {};
+  const { userId, username, groupId, action, targetRoleId } = req.body || {};
 
-  if (!userId || !username || !action || !targetRoleId) {
+  if (!userId || !username || !groupId || !action || !targetRoleId) {
     return res.status(400).json({ ok: false, error: "Missing required fields" });
   }
 
@@ -96,17 +95,25 @@ app.post("/rank-action", async (req, res) => {
   }
 
   try {
-    await updateMembershipRole(userId, targetRoleId);
+    await updateMembershipRole(groupId, userId, targetRoleId);
     await sendDiscord(
-      `✅ ${action.toUpperCase()} succeeded for ${username} (${userId}) -> role ${targetRoleId}`
+      `✅ ${action.toUpperCase()} succeeded for ${username} (${userId}) in group ${groupId} -> role ${targetRoleId}`
     );
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      success: true,
+      message: `${action} succeeded for ${username} in group ${groupId}`,
+    });
   } catch (err) {
     const details = err.response?.data || err.message;
     await sendDiscord(
-      `❌ ${action.toUpperCase()} failed for ${username} (${userId}): ${JSON.stringify(details)}`
+      `❌ ${action.toUpperCase()} failed for ${username} (${userId}) in group ${groupId}: ${JSON.stringify(details)}`
     );
-    res.status(502).json({ ok: false, error: details });
+    res.status(502).json({
+      ok: false,
+      success: false,
+      error: details,
+    });
   }
 });
 
